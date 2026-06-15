@@ -1,0 +1,34 @@
+services:
+  postgres-dev:
+    image: postgres:16-alpine
+    ports: 
+      - "5432:5432"
+    env_file:
+      - .env
+    volumes:
+      - type: bind
+        target: /var/lib/postgresql/data
+        source: ./data
+    networks:
+      - dbt_network
+  
+  dbt:
+    image: ghcr.io/dbt-labs/dbt-postgres:1.5.0 # Pulls official dbt-postgres image
+    container_name: dbt_runner
+    volumes:
+      - .:/usr/app                  # Mounts your local project folder inside Docker
+      - ~/.dbt:/root/.dbt           # Mounts your profiles.yml directory
+    profiles:
+      - dbt_only                    # Stops dbt from running automatically when you type 'docker compose up'
+    environment:
+      - DBT_PROFILES_DIR=/root/.dbt
+    networks:
+      - dbt_network
+    depends_on:
+      - postgres-dev
+
+volumes:
+  pg_data:
+
+networks:
+  dbt_network:
