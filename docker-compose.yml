@@ -1,34 +1,62 @@
 services:
-  postgres-dev:
-    image: postgres:16-alpine
-    ports: 
-      - "5432:5432"
-    env_file:
-      - .env
-    volumes:
-      - type: bind
-        target: /var/lib/postgresql/data
-        source: ./data
-    networks:
-      - dbt_network
-  
-  dbt:
-    image: ghcr.io/dbt-labs/dbt-postgres:1.5.0 # Pulls official dbt-postgres image
-    container_name: dbt_runner
-    volumes:
-      - .:/usr/app                  # Mounts your local project folder inside Docker
-      - ~/.dbt:/root/.dbt           # Mounts your profiles.yml directory
-    profiles:
-      - dbt_only                    # Stops dbt from running automatically when you type 'docker compose up'
+  # 1. The Core Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: uzbek_postgres_container
+    restart: unless-stopped
     environment:
-      - DBT_PROFILES_DIR=/root/.dbt
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
     networks:
-      - dbt_network
+      - uzbek_econ_network
+
+  # 2. The Database GUI Client
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: uzbek_pgadmin_container
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
+    ports:
+      - "8080:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
     depends_on:
-      - postgres-dev
+      - postgres
+    networks:
+      - uzbek_econ_network
+
+  # 3. The Analytics Layer (dbt)
+  dbt:
+    image: ghcr.io/dbt-labs/dbt-postgres:1.5.0
+    container_name: uzbek_dbt_container
+    profiles:
+      - manual_run # Keeps container from shutting down immediately on up
+    volumes:
+      - .:/usr/app
+      - ~/.dbt:/root/.dbt
+    environment:
+      DB_HOST: postgres
+      DB_USER: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: ${POSTGRES_DB}
+    depends_on:
+      - postgres
+    networks:
+      - uzbek_econ_network
 
 volumes:
-  pg_data:
+  postgres_data:
+    driver: local
+  pgadmin_data:
+    driver: local
 
 networks:
-  dbt_network:
+  uzbek_econ_network:
+    driver: bridge
