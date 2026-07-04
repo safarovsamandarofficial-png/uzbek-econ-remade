@@ -1,260 +1,187 @@
-#!/usr/bin/env python3
 """
 OLX.uz apartment-sale listings scraper (RAW EXTRACTION ONLY).
 
-Scrapes: https://www.olx.uz/nedvizhimost/kvartiry/prodazha/tashkent/
-(apartments for sale in Tashkent), and any similar OLX.uz category/city URL.
-
-This version deliberately does NO cleaning/normalization of the scraped
-fields (no numeric price parsing, no currency splitting, no location/date
-splitting, no float conversion of area, etc.). Every field is stored exactly
-as it appears in the HTML (whitespace-collapsed only). All cleaning and
-normalization is expected to happen downstream in dbt.
-
-Usage:
-    python olx_scraper.py
-    python olx_scraper.py --url "https://www.olx.uz/nedvizhimost/kvartiry/prodazha/tashkent/" --pages 5 --out listings.csv
-    python olx_scraper.py --pages 3 --delay 2 --out listings.json --format json
-
-Notes:
-    - OLX.uz renders listing cards server-side (in the raw HTML), so no
-      headless browser is needed -- plain requests + BeautifulSoup works.
-    - OLX (and other OLX-group sites) frequently rebuild their frontend, which
-      can change CSS class names / DOM structure. This script therefore tries
-      several selector strategies (data-cy attributes, common class name
-      patterns, and a link-based fallback) so it keeps working even if one
-      approach breaks. If OLX changes their markup again and this stops
-      working, run with --debug to dump the first raw card's HTML and adjust
-      the `parse_card` function.
+Scrapes apartment-for-sale listings in Tashkent (or any similar OLX.uz
+category/city URL). Fields are stored exactly as rendered in the HTML
+(whitespace-collapsed only); cleaning and normalization belong in dbt.
 """
 
-import argparse
-import csv
-import json
-import sys
 import time
-from dataclasses import dataclass, asdict
-from typing import List, Optional
+import pandas as pd
+from datetime import datetime
+from typing import Optional
 
-import requests
 from bs4 import BeautifulSoup
+
+from base_scraper import BaseScraper
 
 DEFAULT_URL = "https://www.olx.uz/nedvizhimost/kvartiry/prodazha/tashkent/"
 
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-}
 
+class OlxScraper(BaseScraper):
+    def __init__(
+        self,
+        source_name="OLX_Apartments_Tashkent",
+        url=DEFAULT_URL,
+        pages=3,
+        delay=1.5,
+        debug=False,
+    ):
+        super().__init__(source_name)
+        self.url = url
+        self.pages = pages
+        self.delay = delay
+        self.debug = debug
+        self.session.headers.update({
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+            "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+        })
 
-@dataclass
-class Listing:
-    """
-    Raw fields only, exactly as scraped (whitespace-collapsed, untyped).
-    No parsing/splitting/casting is done here -- that belongs in dbt.
-    """
-    title_raw: Optional[str]
-    price_raw: Optional[str]
-    location_date_raw: Optional[str]
-    area_raw: Optional[str]
-    promoted_raw: Optional[str]
-    url: Optional[str]
-    card_text_raw: str  # full concatenated text of the card, for downstream re-parsing if needed
+    def _find_cards(self, soup: BeautifulSoup):
+        cards = soup.select('div[data-cy="l-card"]')
+        if cards:
+            return cards
 
+        cards = soup.select('[data-testid="l-card"], [data-testid="listing-card"]')
+        if cards:
+            return cards
 
-def get_soup(url: str, session: requests.Session) -> BeautifulSoup:
-    resp = session.get(url, headers=HEADERS, timeout=20)
-    resp.raise_for_status()
-    return BeautifulSoup(resp.text, "lxml")
+        ad_links = soup.select('a[href*="/d/obyavlenie/"]')
+        if ad_links:
+            seen = set()
+            cards = []
+            for a in ad_links:
+                href = a.get("href")
+                if href in seen:
+                    continue
+                seen.add(href)
+                container = a.find_parent(["div", "li", "article"]) or a
+                cards.append(container)
+            return cards
 
+        return []
 
-def find_cards(soup: BeautifulSoup):
-    """
-    Try several strategies to locate individual listing cards, since OLX's
-    exact markup/class names can change between deployments.
-    """
-    # Strategy 1: OLX-group sites commonly tag cards with data-cy="l-card"
-    cards = soup.select('div[data-cy="l-card"]')
-    if cards:
-        return cards
+    def _parse_card(self, card, base_url: str) -> Optional[dict]:
+        card_text_raw = card.get_text(" ", strip=True)
 
-    # Strategy 2: data-testid variants used on some OLX-group sites
-    cards = soup.select('[data-testid="l-card"], [data-testid="listing-card"]')
-    if cards:
-        return cards
+        link_tag = card.select_one('a[href*="/d/obyavlenie/"]') or card.find("a", href=True)
+        url = None
+        if link_tag and link_tag.get("href"):
+            href = link_tag["href"]
+            url = href if href.startswith("http") else f"https://www.olx.uz{href}"
 
-    # Strategy 3: fall back to anchors that link to individual ad pages
-    # (OLX ad URLs contain "/d/obyavlenie/" or end in "-ID<code>.html")
-    ad_links = soup.select('a[href*="/d/obyavlenie/"]')
-    if ad_links:
-        # de-duplicate while keeping order, and use the closest ancestor
-        # <div>/<li> that looks like a card container
-        seen = set()
-        cards = []
-        for a in ad_links:
-            href = a.get("href")
-            if href in seen:
-                continue
-            seen.add(href)
-            container = a.find_parent(["div", "li", "article"]) or a
-            cards.append(container)
-        return cards
+        title_tag = (
+            card.select_one('[data-cy="ad-card-title"]')
+            or card.select_one("h4")
+            or card.select_one("h6")
+            or link_tag
+        )
+        title_raw = title_tag.get_text(" ", strip=True) if title_tag else None
+        if not title_raw:
+            return None
 
-    return []
+        price_tag = card.select_one('[data-testid="ad-price"]')
+        price_raw = price_tag.get_text(" ", strip=True) if price_tag else None
+        if price_raw is None:
+            for p in card.find_all("p"):
+                candidate = p.get_text(" ", strip=True)
+                if "сум" in candidate.lower() or "у.е" in candidate.lower() or "$" in candidate:
+                    price_raw = candidate
+                    break
 
+        loc_tag = card.select_one('[data-testid="location-date"]')
+        location_date_raw = loc_tag.get_text(" ", strip=True) if loc_tag else None
 
-def parse_card(card, base_url: str) -> Optional[Listing]:
-    """
-    Extract each field's raw text exactly as rendered -- no cleaning,
-    no type casting, no splitting apart of combined fields. Downstream
-    dbt models are expected to parse price_raw into numeric+currency,
-    location_date_raw into location+date, area_raw into a float, etc.
-    """
-    card_text_raw = card.get_text(" ", strip=True)
+        area_tag = card.select_one('[data-testid="area"]')
+        area_raw = area_tag.get_text(" ", strip=True) if area_tag else None
 
-    # --- Link ---
-    link_tag = card.select_one('a[href*="/d/obyavlenie/"]') or card.find("a", href=True)
-    url = None
-    if link_tag and link_tag.get("href"):
-        href = link_tag["href"]
-        url = href if href.startswith("http") else f"https://www.olx.uz{href}"
+        promoted_tag = card.select_one('[data-testid="adCard-featured"]')
+        promoted_raw = promoted_tag.get_text(" ", strip=True) if promoted_tag else None
 
-    # --- Title (raw) ---
-    title_tag = (
-        card.select_one('[data-cy="ad-card-title"]')
-        or card.select_one("h4")
-        or card.select_one("h6")
-        or link_tag
-    )
-    title_raw = title_tag.get_text(" ", strip=True) if title_tag else None
-    if not title_raw:
-        return None
+        return {
+            "title_raw": title_raw,
+            "price_raw": price_raw,
+            "location_date_raw": location_date_raw,
+            "area_raw": area_raw,
+            "promoted_raw": promoted_raw,
+            "url": url,
+            "card_text_raw": card_text_raw,
+        }
 
-    # --- Price (raw string, untouched) ---
-    price_tag = card.select_one('[data-testid="ad-price"]')
-    price_raw = price_tag.get_text(" ", strip=True) if price_tag else None
-    if price_raw is None:
-        # fallback: first <p> that looks price-ish, kept as raw text
-        for p in card.find_all("p"):
-            candidate = p.get_text(" ", strip=True)
-            if "сум" in candidate.lower() or "у.е" in candidate.lower() or "$" in candidate:
-                price_raw = candidate
-                break
-
-    # --- Location + date, kept as one combined raw string ---
-    # OLX renders this as a single element, e.g. "Ташкент, Мирзо-Улугбекский район - Сегодня в 10:58"
-    loc_tag = card.select_one('[data-testid="location-date"]')
-    location_date_raw = loc_tag.get_text(" ", strip=True) if loc_tag else None
-
-    # --- Area (raw string, e.g. "72 m²" / "104.40 m²") ---
-    area_tag = card.select_one('[data-testid="area"]')
-    area_raw = area_tag.get_text(" ", strip=True) if area_tag else None
-
-    # --- Promoted / featured badge (raw text of the badge, if present) ---
-    promoted_tag = card.select_one('[data-testid="adCard-featured"]')
-    promoted_raw = promoted_tag.get_text(" ", strip=True) if promoted_tag else None
-
-    return Listing(
-        title_raw=title_raw,
-        price_raw=price_raw,
-        location_date_raw=location_date_raw,
-        area_raw=area_raw,
-        promoted_raw=promoted_raw,
-        url=url,
-        card_text_raw=card_text_raw,
-    )
-
-
-def scrape(base_url: str, pages: int, delay: float, debug: bool = False) -> List[Listing]:
-    session = requests.Session()
-    all_listings: List[Listing] = []
-    seen_urls = set()
-
-    for page in range(1, pages + 1):
-        page_url = base_url if page == 1 else f"{base_url.rstrip('/')}/?page={page}"
-        print(f"[+] Fetching page {page}: {page_url}", file=sys.stderr)
+    def parse(self, raw_data):
+        if raw_data is None:
+            self.logger.error("parse() received no response.")
+            return pd.DataFrame()
 
         try:
-            soup = get_soup(page_url, session)
-        except requests.RequestException as e:
-            print(f"[!] Failed to fetch page {page}: {e}", file=sys.stderr)
-            break
+            soup = BeautifulSoup(raw_data.text, "lxml")
+            cards = self._find_cards(soup)
 
-        cards = find_cards(soup)
-        if debug:
-            print(f"[debug] Found {len(cards)} raw card elements on page {page}", file=sys.stderr)
-            if cards:
-                print("[debug] First card HTML snippet:\n", str(cards[0])[:1500], file=sys.stderr)
+            if self.debug:
+                self.logger.debug(f"Found {len(cards)} raw card elements")
+                if cards:
+                    self.logger.debug("First card HTML snippet: %s", str(cards[0])[:1500])
 
-        if not cards:
-            print(f"[!] No listing cards found on page {page}. Stopping "
-                  f"(site markup may have changed -- rerun with --debug).", file=sys.stderr)
-            break
+            results = []
+            for card in cards:
+                listing = self._parse_card(card, self.url)
+                if listing is None or not listing.get("url"):
+                    continue
+                results.append(listing)
 
-        page_count = 0
-        for card in cards:
-            listing = parse_card(card, base_url)
-            if listing is None or not listing.url:
-                continue
-            if listing.url in seen_urls:
-                continue
-            seen_urls.add(listing.url)
-            all_listings.append(listing)
-            page_count += 1
+            return pd.DataFrame(results)
 
-        print(f"    -> parsed {page_count} listings", file=sys.stderr)
+        except Exception as e:
+            self.logger.error(f"Parse failed: {e}")
+            return pd.DataFrame()
 
-        if page < pages:
-            time.sleep(delay)
+    def fetch(self):
+        """Orchestrates multi-page scraping: fetch each page, parse, dedupe."""
+        try:
+            all_listings = []
+            seen_urls = set()
+            fetched_at = datetime.now()
 
-    return all_listings
+            for page in range(1, self.pages + 1):
+                page_url = self.url if page == 1 else f"{self.url.rstrip('/')}/?page={page}"
+                self.logger.info(f"Fetching page {page}: {page_url}")
 
+                raw = self.fetch_raw(page_url, timeout=20)
+                if raw is None:
+                    self.logger.error(f"Failed to fetch page {page}. Stopping.")
+                    break
 
-def save_csv(listings: List[Listing], path: str):
-    fields = ["title_raw", "price_raw", "location_date_raw", "area_raw",
-              "promoted_raw", "url", "card_text_raw"]
-    with open(path, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=fields)
-        writer.writeheader()
-        for l in listings:
-            writer.writerow(asdict(l))
+                page_df = self.parse(raw)
+                if page_df.empty:
+                    self.logger.warning(
+                        f"No listing cards found on page {page}. "
+                        "Site markup may have changed."
+                    )
+                    break
 
+                page_count = 0
+                for _, row in page_df.iterrows():
+                    url = row.get("url")
+                    if not url or url in seen_urls:
+                        continue
+                    seen_urls.add(url)
+                    listing = row.to_dict()
+                    listing["source"] = self.source
+                    listing["fetched_at"] = fetched_at
+                    all_listings.append(listing)
+                    page_count += 1
 
-def save_json(listings: List[Listing], path: str):
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump([asdict(l) for l in listings], f, ensure_ascii=False, indent=2)
+                self.logger.info(f"Parsed {page_count} listings from page {page}")
 
+                if page < self.pages:
+                    time.sleep(self.delay)
 
-def main():
-    parser = argparse.ArgumentParser(description="Scrape OLX.uz apartment-sale listings.")
-    parser.add_argument("--url", default=DEFAULT_URL, help="OLX.uz listings category URL to scrape.")
-    parser.add_argument("--pages", type=int, default=3, help="Number of listing pages to scrape.")
-    parser.add_argument("--delay", type=float, default=1.5, help="Delay in seconds between page requests.")
-    parser.add_argument("--out", default="olx_listings.csv", help="Output file path.")
-    parser.add_argument("--format", choices=["csv", "json"], default=None,
-                         help="Output format (inferred from --out extension if omitted).")
-    parser.add_argument("--debug", action="store_true", help="Print debug info about card detection.")
-    args = parser.parse_args()
+            return pd.DataFrame(all_listings)
 
-    fmt = args.format or ("json" if args.out.lower().endswith(".json") else "csv")
-
-    listings = scrape(args.url, args.pages, args.delay, debug=args.debug)
-
-    if not listings:
-        print("[!] No listings scraped. Nothing to save.", file=sys.stderr)
-        sys.exit(1)
-
-    if fmt == "json":
-        save_json(listings, args.out)
-    else:
-        save_csv(listings, args.out)
-
-    print(f"[✓] Saved {len(listings)} listings to {args.out}", file=sys.stderr)
+        except Exception as e:
+            self.logger.error(f"Scraper failed: {str(e)}")
+            return pd.DataFrame()
 
 
-if __name__ == "__main__":
-    main()
+def fetch():
+    return OlxScraper().fetch()

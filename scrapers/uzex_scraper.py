@@ -2,7 +2,7 @@ import pandas as pd
 import io
 import pdfplumber
 from datetime import datetime
-from scraping.base_scraper import BaseScraper 
+from base_scraper import BaseScraper 
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 
