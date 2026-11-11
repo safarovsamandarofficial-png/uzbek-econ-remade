@@ -1,0 +1,41 @@
+version: 2
+
+sources:
+  - name: exchange_rates
+    database: uzbek_econ_db
+    schema: raw
+    tables:
+      - name: raw_exchange
+        loaded_at_field: scraped_at
+        freshness:
+          warn_after: {count: 2, period: day}
+
+models:
+  - name: stg_exchange_rates
+    description: "Staging model for Central Bank of Uzbekistan exchange rates."
+    columns:
+      - name: ccy
+        description: "Alphabetic currency code."
+        data_tests:
+          - not_null
+
+      - name: date
+        description: "Date associated with the published exchange rate."
+        data_tests:
+          - not_null
+
+      - name: rate
+        description: "Exchange rate for the stated nominal quantity."
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+              inclusive: false
+
+      - name: nominal
+        description: "Number of currency units represented by rate."
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 1
+              inclusive: true

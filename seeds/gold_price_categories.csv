@@ -1,0 +1,4 @@
+column_header_raw,price_type_id,price_type_code,price_type_name
+Selling price,1,selling,Selling price
+Buyback price – packaging intact,2,buyback_intact,Buyback price – packaging intact
+Buyback price – If the packaging is damaged or does not meet technical requirements (after technical inspection),3,buyback_damaged,Buyback price – Damaged packaging

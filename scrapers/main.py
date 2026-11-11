@@ -1,12 +1,13 @@
 import logging
 
 import cbu_scraper
-import cpi_scraper
-import energy_scraper
-import fuel_scraper
+# import cpi_scraper
+# import golden_pages_utility_tariffs_scraper
+# import fuel_scraper
 import gold_scraper
-import job_scraper
-import uzex_scraper
+# import job_scraper
+# import uzex_scraper
+# import olx
 from database import engine
 
 logging.basicConfig(
@@ -16,14 +17,14 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 SCRAPERS = [
-    ("Exchange Rates", cbu_scraper, "raw_exchange"),
-    ("Fuel Prices", fuel_scraper, "raw_fuel"),
+    # ("Exchange Rates", cbu_scraper, "raw_exchange"),
+    # ("Fuel Prices", fuel_scraper, "raw_fuel"),
     ("Gold Prices", gold_scraper, "raw_gold"),
-    ("Energy Tariffs", energy_scraper, "raw_energy"),
-    ("Job Postings", job_scraper, "raw_jobs"),
-    ("UZEX Commodities", uzex_scraper, "raw_uzex"),
-    ("Inflation CPI", cpi_scraper, "raw_cpi"),
-    ("OLX", olx_scraper, "raw_olx")
+    # ("Energy Tariffs", golden_pages_utility_tariffs_scraper, "utility_tariffs"),
+    # ("Job Postings", job_scraper, "raw_jobs"),
+    # ("UZEX Commodities", uzex_scraper, "raw_uzex"),
+    # ("Inflation CPI", cpi_scraper, "raw_cpi"),
+    # ("OLX", olx, "raw_olx_listings")
 ]
 
 
@@ -32,9 +33,11 @@ def save_to_database(df, table_name, schema="raw"):
         logger.warning("No data to save for %s.", table_name)
         return True
 
+    df.columns = [column.lower() for column in df.columns]
+
     success_count = 0
     skip_count = 0
-
+    
     for i in range(len(df)):
         single_row = df.iloc[[i]]
         try:

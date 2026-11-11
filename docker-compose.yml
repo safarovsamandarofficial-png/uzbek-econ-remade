@@ -51,25 +51,28 @@ services:
     networks:
       - uzbek_econ_network
 
-      
 # 4. The Data Ingestion Layer (Python Scrapers)
   scraper_runner:
     build: 
       context: ./scrapers
       dockerfile: Dockerfile
     container_name: uzbek_scraper_container
-    restart: unless-stopped
     environment:
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_HOST=postgres  # <-- Direct internal routing to DB container
       - POSTGRES_DB=${POSTGRES_DB}
     depends_on:
-      - postgres
+      - postgres                                                                             
     networks:
-      - uzbek_econ_network
+      - uzbek_econ_network                                           
+    
+    volumes:
+      - .:/app
 
-
+    working_dir: /app/scrapers
+    # 2. Watch everything in this directory and execute main.py
+    command: python main.py
 
 volumes:
   postgres_data:

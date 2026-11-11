@@ -1,0 +1,23 @@
+version: 2
+
+sources:
+  - name: utilities_scraper
+    description: "Raw scraped data pipelines for the Uzbek Economic Remade Platform."
+    database: uzbek_econ_db
+    schema: raw
+    tables:
+      - name: utility_tariffs
+        description: "Raw periodic utility tariff scraping from goldenpages.uz."
+        columns:
+          - name: source_url
+            description: "The source link page the record was extracted from."
+          - name: source_lang
+            description: "Language context: en, ru, or uz."
+          - name: scraped_at
+            description: "Timestamp when the scraper executed."
+          - name: value_amount_raw
+            description: "Extracted numeric float representation of the tariff."
+          - name: effective_start_date
+            description: "The historical start date of validity for this specific tariff rate."
+          - name: effective_end_date
+            description: "The historical expiration date of this specific tariff rate."

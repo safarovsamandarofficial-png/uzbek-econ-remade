@@ -1,0 +1,45 @@
+version: 2
+
+models:
+  - name: stg_cbu_gold_prices
+    description: "Staged daily official gold bar prices published by the Central Bank of Uzbekistan."
+    schema: raw
+    tables:
+      - name: raw_gold
+        loaded_at_field: scraped_at
+        freshness:
+          warn_after: {count: 2, period: day}
+    columns:
+      - name: gold_price_id
+        description: "Surrogate primary key for the record."
+        tests:
+          - unique
+          - not_null
+
+      - name: updated_date
+        description: "The business date the prices were published or effective for."
+        tests:
+          - not_null
+
+      - name: weight_in_grams
+        description: "Weight of the gold bar in grams."
+        tests:
+          - not_null
+          - accepted_values:
+              values: [5, 10, 20, 50] # Adjust based on CBU bar offerings
+
+      - name: price_type_id
+        description: "Foreign key linking to the gold price categories seed."
+        tests:
+          - not_null
+          - relationships:
+              to: ref('gold_price_categories')
+              field: price_type_id
+
+      - name: price_value
+        description: "Numeric price value in UZS."
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              inclusive: false
