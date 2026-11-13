@@ -1,5 +1,12 @@
+{{
+    config(
+        materialized='view'
+    )
+}}
+
+
 with source as (
-    select * from {{ source('stg_cbu_gold_prices', 'raw_gold') }}
+    select * from {{ source('cbu_raw', 'raw_gold') }}
 ),
 
 cleaned as (
@@ -10,12 +17,12 @@ cleaned as (
         
         -- Convert DD.MM.YYYY to standard YYYY-MM-DD date 
         -- (Syntax compatible with PostgreSQL / DuckDB / Snowflake)
-        try_cast(
-            substr(table_date_raw, 7, 4) || '-' || 
-            substr(table_date_raw, 4, 2) || '-' || 
-            substr(table_date_raw, 1, 2) 
-            as date
-        ) as updated_date,
+        CASE 
+            WHEN TRIM(table_date_raw) ~ '^\d{2}[-/.]\d{2}[-/.]\d{4}$' 
+            THEN TO_DATE(TRIM(table_date_raw), 'DD/MM/YYYY')
+            ELSE NULL 
+        END AS updated_date,
+
 
         -- Extract numeric digits from weight_raw and cast to smallint
         cast(regexp_replace(weight_raw, '[^0-9]', '', 'g') as smallint) as weight_in_grams,
@@ -43,11 +50,11 @@ final as (
         c.raw_json,
         
         -- Generate a unique surrogate key for downstream testing and joins
-        {{ dbt_utils.generate_surrogate_key([
-            'c.updated_date', 
-            'c.weight_in_grams', 
-            'cat.price_type_id'
-        ]) }} as gold_price_id
+        md5(
+            cast(c.updated_date as varchar) || '-' || 
+            cast(c.weight_in_grams as varchar) || '-' || 
+            cast(cat.price_type_id as varchar)
+        ) as gold_price_id
 
     from cleaned c
     left join {{ ref('gold_price_categories') }} cat

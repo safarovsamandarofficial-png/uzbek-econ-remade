@@ -1,14 +1,17 @@
 version: 2
 
-models:
-  - name: stg_cbu_gold_prices
-    description: "Staged daily official gold bar prices published by the Central Bank of Uzbekistan."
+sources:
+  - name: cbu_raw
     schema: raw
     tables:
       - name: raw_gold
         loaded_at_field: scraped_at
         freshness:
           warn_after: {count: 2, period: day}
+
+models:
+  - name: stg_cbu_gold_prices
+    description: "Staged daily official gold bar prices published by the Central Bank of Uzbekistan."
     columns:
       - name: gold_price_id
         description: "Surrogate primary key for the record."

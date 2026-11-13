@@ -1,0 +1,12 @@
+models:
+  - name: fct_gold_prices
+    columns:
+      - name: published_date
+        tests:
+          - not_null
+      - name: weight_in_grams
+        tests:
+          - not_null
+    tests:
+      - unique:
+          column_name: "(published_date || '-' || weight_in_grams)"
